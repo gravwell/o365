@@ -8,6 +8,7 @@ package o365
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/ioutil"
 	"net/http"
 	"net/url"
@@ -27,6 +28,8 @@ const (
 	gccGovernmentName     string = `gccgovernment`
 	gccHighGovernmentName string = `gcchighgovernment`
 	dodGovernmentName     string = `dodgovernment`
+
+	maxErrorBody = 4096 // most bytes of a response body to include in an error
 )
 
 type Plan int
@@ -135,8 +138,11 @@ func (o *O365) apiRequest(verb, urlStr string, body, query, headers map[string]s
 	if err != nil {
 		return nil, err
 	} else if res.StatusCode != 200 {
-		body, err := ioutil.ReadAll(res.Body)
-		err = fmt.Errorf("non-200 status during api request.\n\tnewly enabled or newly subscribed feeds can take 12 hours or more to provide data.\n\tconfirm audit log searching is enabled for the target tenancy (https://docs.microsoft.com/en-us/microsoft-365/compliance/turn-audit-log-search-on-or-off#turn-on-audit-log-search).\n\treq: %v\n\tres: %v\n\t%v", req, res, string(body))
+		defer res.Body.Close()
+		// best effort, the status is still worth reporting if the body cannot be read
+		body, _ := io.ReadAll(io.LimitReader(res.Body, maxErrorBody))
+		// never format req or res here, req carries the bearer token
+		err = fmt.Errorf("non-200 status during api request.\n\tnewly enabled or newly subscribed feeds can take 12 hours or more to provide data.\n\tconfirm audit log searching is enabled for the target tenancy (https://docs.microsoft.com/en-us/microsoft-365/compliance/turn-audit-log-search-on-or-off#turn-on-audit-log-search).\n\trequest: %s %s\n\tstatus: %s\n\t%s", req.Method, req.URL.Path, res.Status, body)
 		return nil, err
 	}
 	return res, nil
@@ -156,8 +162,9 @@ func (o *O365) authenticate() error {
 	if err != nil {
 		return err
 	} else if res.StatusCode != 200 {
-		err = fmt.Errorf("non-200 status during auth.\n\treq: %v\n\tres: %v", req, res)
-		return err
+		res.Body.Close()
+		// never format req or res here, req carries the client secret
+		return fmt.Errorf("non-200 status during auth.\n\trequest: %s %s\n\tstatus: %s", req.Method, req.URL.Path, res.Status)
 	}
 	defer res.Body.Close()
 	var ai authInfo
